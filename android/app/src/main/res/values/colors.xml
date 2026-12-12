@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="sc_bg">#0A0D14</color>
-    <color name="sc_surface">#141926</color>
-    <color name="sc_surface_elevated">#1C2336</color>
-    <color name="sc_stroke">#27314A</color>
-    <color name="sc_accent">#00D2FF</color>
-    <color name="sc_accent_violet">#6C5CE7</color>
-    <color name="sc_text_primary">#F4F6FB</color>
-    <color name="sc_text_secondary">#8E9BB5</color>
-    <color name="sc_overlay_bg">#B3090C14</color>
+    <color name="sc_bg">#0B0E14</color>
+    <color name="sc_surface">#141923</color>
+    <color name="sc_surface_elevated">#1C2331</color>
+    <color name="sc_stroke">#263042</color>
+    <color name="sc_accent">#4DA6FF</color>
+    <color name="sc_accent_soft">#244DA6FF</color>
+    <color name="sc_text_primary">#F3F6FA</color>
+    <color name="sc_text_secondary">#8C99AE</color>
+    <color name="sc_overlay_bg">#A60B0E14</color>
 </resources>

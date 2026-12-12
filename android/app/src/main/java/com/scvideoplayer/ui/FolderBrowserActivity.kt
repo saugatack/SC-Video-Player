@@ -2,6 +2,7 @@ package com.scvideoplayer.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.ThumbnailUtils
@@ -66,6 +67,7 @@ class FolderBrowserActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         binding = ActivityFolderBrowserBinding.inflate(layoutInflater)
         setContentView(binding.root)
         stateStore = PlaybackStateStore(this)
@@ -100,6 +102,7 @@ class FolderBrowserActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         if (hasStoragePermission()) refreshLibrary()
     }
 
@@ -151,7 +154,7 @@ class FolderBrowserActivity : AppCompatActivity() {
 
         if (folder == null) {
             binding.btnBackFolder.visibility = View.GONE
-            binding.tvHeaderTitle.text = "SC Video Player"
+            binding.tvHeaderTitle.text = "SC Player"
 
             if (q.isNotEmpty()) {
                 val allMatches = folders.flatMap { it.videos }.filter { it.title.lowercase().contains(q) }

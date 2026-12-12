@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.Rational
+import android.view.Surface
 import android.view.View
 import android.widget.SeekBar
 import android.widget.Toast
@@ -65,9 +67,9 @@ class PlayerActivity : AppCompatActivity() {
     private var isSeekingFromBar = false
     private var isBackgroundAudioEnabled = false
     private var isNightModeEnabled = false
+    private var isOrientationLocked = false
     private var repeatMode = RepeatMode.OFF
     private var aspectIndex = 0
-    private var orientationState = 0 // 0=Auto, 1=Landscape, 2=Portrait
 
     private var doubleTapAccumulatedSec = 0
     private var speedBeforeLongPress = 1.0f
@@ -109,7 +111,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             binding.btnPlayPause.text = if (engine.isPlaying()) "⏸" else "▶"
 
-            // Persist resume position every ~5 seconds so even sudden battery death / reboot resumes cleanly
+            // Persist resume position every ~5 seconds so sudden shutdowns/restarts keep progress
             autoSaveTicks++
             if (autoSaveTicks >= 12) {
                 autoSaveTicks = 0
@@ -121,6 +123,10 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Auto-rotate freely in both landscape and portrait (including reverse landscape) by default
+        isOrientationLocked = false
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -158,9 +164,47 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun refreshDynamicLabels() {
         val sec = stateStore.getSeekSeconds()
-        binding.btnQuickBack.text = "⏪ ${sec}s"
-        binding.btnQuickFwd.text = "${sec}s ⏩"
-        binding.pillSpeed.text = String.format(Locale.US, "⚡ %.2gx", engine.currentSpeed)
+        binding.btnQuickBack.text = "↺$sec"
+        binding.btnQuickFwd.text = "↻$sec"
+        binding.pillSpeed.text = String.format(Locale.US, "%.2gx", engine.currentSpeed)
+        updateOrientationButtonUi()
+    }
+
+    private fun updateOrientationButtonUi() {
+        if (isOrientationLocked) {
+            binding.btnOrientation.text = "🔒⟳"
+            binding.btnOrientation.setTextColor(getColor(R.color.sc_accent))
+        } else {
+            binding.btnOrientation.text = "🔄"
+            binding.btnOrientation.setTextColor(getColor(R.color.sc_text_primary))
+        }
+    }
+
+    private fun toggleOrientationLock() {
+        if (!isOrientationLocked) {
+            val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_0
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.rotation
+            }
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            requestedOrientation = if (isLandscape) {
+                if (rotation == Surface.ROTATION_270) ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            } else {
+                if (rotation == Surface.ROTATION_180) ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            isOrientationLocked = true
+            updateOrientationButtonUi()
+            showHud(if (isLandscape) "🔒 Locked Landscape" else "🔒 Locked Portrait")
+        } else {
+            isOrientationLocked = false
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            updateOrientationButtonUi()
+            showHud("🔄 Auto-Rotate Enabled")
+        }
     }
 
     private fun initVolumeAndBrightness() {
@@ -244,6 +288,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun setupGestureOverlay() {
         binding.gestureOverlay.listener = object : MxGestureOverlayView.Listener {
             override fun onSingleTap() {
+                binding.moreToolsGrid.visibility = View.GONE
                 setControlsVisible(!controlsVisible)
             }
 
@@ -361,56 +406,60 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnAudioTrack.setOnClickListener { showTrackPicker("audio", "Audio Tracks") }
         binding.btnSubtitles.setOnClickListener { showSubtitleMenu() }
-        binding.btnPlayerSettings.setOnClickListener {
-            SettingsDialogHelper.showPlayerSettings(this, stateStore) {
-                refreshDynamicLabels()
-                showHud("Settings Updated")
-            }
-        }
-
-        // Arc-Style Quick-Tools Pill Strip
         binding.pillBgPlay.setOnClickListener { toggleBackgroundAudio() }
+        binding.pillBgPlayGrid.setOnClickListener { toggleBackgroundAudio() }
+        binding.pillPip.setOnClickListener { enterPipIfSupported() }
+
         binding.pillSpeed.setOnClickListener {
             SettingsDialogHelper.showCustomSpeedDialog(this, engine.currentSpeed, stateStore) { newSpeed ->
                 engine.setPlaybackSpeed(newSpeed)
                 refreshDynamicLabels()
             }
         }
+
+        binding.btnMoreTools.setOnClickListener {
+            val show = binding.moreToolsGrid.visibility != View.VISIBLE
+            binding.moreToolsGrid.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) handler.removeCallbacks(hideControlsRunnable) else scheduleControlsAutoHide()
+        }
+
+        binding.btnPlayerSettings.setOnClickListener {
+            binding.moreToolsGrid.visibility = View.GONE
+            SettingsDialogHelper.showPlayerSettings(this, stateStore) {
+                refreshDynamicLabels()
+                showHud("Settings Updated")
+            }
+        }
+
         binding.pillRepeat.setOnClickListener {
             val all = RepeatMode.values()
             repeatMode = all[(repeatMode.ordinal + 1) % all.size]
-            binding.pillRepeat.text = "🔁 ${repeatMode.label}"
-            binding.pillRepeat.setBackgroundResource(
-                if (repeatMode == RepeatMode.OFF) R.drawable.bg_glass_pill else R.drawable.bg_glass_pill_active
-            )
+            binding.pillRepeat.text = "🔂
+${repeatMode.label}"
             showHud("Mode: ${repeatMode.name.replace('_', ' ')}")
         }
-        binding.pillPip.setOnClickListener { enterPipIfSupported() }
+
         binding.pillNightMode.setOnClickListener {
             isNightModeEnabled = !isNightModeEnabled
             binding.nightModeOverlay.visibility = if (isNightModeEnabled) View.VISIBLE else View.GONE
-            binding.pillNightMode.setBackgroundResource(
-                if (isNightModeEnabled) R.drawable.bg_glass_pill_active else R.drawable.bg_glass_pill
-            )
             showHud(if (isNightModeEnabled) "🌙 Night Mode ON" else "🌙 Night Mode OFF")
         }
+
         binding.pillMirror.setOnClickListener {
             val mirrored = engine.toggleMirror()
-            binding.pillMirror.setBackgroundResource(
-                if (mirrored) R.drawable.bg_glass_pill_active else R.drawable.bg_glass_pill
-            )
             showHud(if (mirrored) "🪞 Mirror ON" else "🪞 Mirror OFF")
         }
+
         binding.pillAbLoop.setOnClickListener { toggleAbLoop() }
         binding.pillSleep.setOnClickListener { showSleepTimerDialog() }
         binding.pillScreenshot.setOnClickListener { takeScreenshot() }
 
-        // Center Transport Buttons (Prev / Play-Pause / Next)
         binding.btnPlayPause.setOnClickListener {
             val playing = engine.togglePlayPause()
             binding.btnPlayPause.text = if (playing) "⏸" else "▶"
             scheduleControlsAutoHide()
         }
+
         binding.btnPrev.setOnClickListener {
             if (currentIndex > 0) {
                 saveCurrentResume(syncToDisk = true)
@@ -420,9 +469,9 @@ class PlayerActivity : AppCompatActivity() {
                 showHud("Restarted Video")
             }
         }
+
         binding.btnNext.setOnClickListener { playNextTrack() }
 
-        // Bottom Bar Controls
         binding.btnLock.setOnClickListener { setScreenLocked(true) }
         binding.btnUnlockFloating.setOnClickListener { setScreenLocked(false) }
 
@@ -432,6 +481,7 @@ class PlayerActivity : AppCompatActivity() {
             showHud("⏪ -${step}s")
             scheduleControlsAutoHide()
         }
+
         binding.btnQuickFwd.setOnClickListener {
             val step = stateStore.getSeekSeconds()
             engine.seekBySeconds(step)
@@ -440,18 +490,8 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnOrientation.setOnClickListener {
-            orientationState = (orientationState + 1) % 3
-            requestedOrientation = when (orientationState) {
-                1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-            val msg = when (orientationState) {
-                1 -> "Locked Landscape"
-                2 -> "Locked Portrait"
-                else -> "Auto Rotation"
-            }
-            showHud(msg)
+            toggleOrientationLock()
+            scheduleControlsAutoHide()
         }
 
         binding.btnAspect.setOnClickListener {
@@ -459,7 +499,6 @@ class PlayerActivity : AppCompatActivity() {
             aspectIndex = (aspectIndex + 1) % modes.size
             val mode = modes[aspectIndex]
             engine.setAspectMode(mode)
-            binding.btnAspect.text = mode.label
             showHud("Aspect: ${mode.label}")
         }
 
@@ -491,6 +530,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setScreenLocked(locked: Boolean) {
         binding.gestureOverlay.isScreenLocked = locked
+        binding.moreToolsGrid.visibility = View.GONE
         if (locked) {
             setControlsVisible(false)
             binding.btnUnlockFloating.visibility = View.VISIBLE
@@ -599,15 +639,16 @@ class PlayerActivity : AppCompatActivity() {
         when {
             engine.loopPointA < 0L -> {
                 engine.loopPointA = engine.getCurrentPositionMs()
-                binding.pillAbLoop.text = "A-?"
-                binding.pillAbLoop.setBackgroundResource(R.drawable.bg_glass_pill_active)
+                binding.pillAbLoop.text = "🔁
+A-?"
                 showHud("Loop Point A: ${formatMs(engine.loopPointA)}")
             }
             engine.loopPointB <= engine.loopPointA -> {
                 val b = engine.getCurrentPositionMs()
                 if (b > engine.loopPointA + 500L) {
                     engine.loopPointB = b
-                    binding.pillAbLoop.text = "A-B ON"
+                    binding.pillAbLoop.text = "🔁
+A-B ON"
                     showHud("A-B Loop Active")
                 } else {
                     showHud("Point B must be after A")
@@ -616,8 +657,8 @@ class PlayerActivity : AppCompatActivity() {
             else -> {
                 engine.loopPointA = -1L
                 engine.loopPointB = -1L
-                binding.pillAbLoop.text = "A-B"
-                binding.pillAbLoop.setBackgroundResource(R.drawable.bg_glass_pill)
+                binding.pillAbLoop.text = "🔁
+A-B"
                 showHud("A-B Loop Cleared")
             }
         }
@@ -633,27 +674,27 @@ class PlayerActivity : AppCompatActivity() {
                 sleepAtEndOfVideo = false
                 when (val m = mins[which]) {
                     0 -> {
-                        binding.pillSleep.text = "⏱ Sleep"
-                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
+                        binding.pillSleep.text = "⏱
+Timer"
                         showHud("Sleep Timer Off")
                     }
                     -1 -> {
                         sleepAtEndOfVideo = true
-                        binding.pillSleep.text = "⏱ End"
-                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill_active)
+                        binding.pillSleep.text = "⏱
+End"
                         showHud("Sleep after this video")
                     }
                     else -> {
                         val r = Runnable {
                             engine.setPlaying(false)
-                            binding.pillSleep.text = "⏱ Sleep"
-                            binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
+                            binding.pillSleep.text = "⏱
+Timer"
                             showHud("Sleep Timer Paused")
                         }
                         sleepTimerRunnable = r
                         handler.postDelayed(r, m * 60_000L)
-                        binding.pillSleep.text = "⏱ ${m}m"
-                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill_active)
+                        binding.pillSleep.text = "⏱
+${m}m"
                         showHud("Sleep in ${m}m")
                     }
                 }
@@ -681,13 +722,13 @@ class PlayerActivity : AppCompatActivity() {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
             else startService(svc)
-            binding.pillBgPlay.text = "🎧 Bg ON"
-            binding.pillBgPlay.setBackgroundResource(R.drawable.bg_glass_pill_active)
+            binding.pillBgPlayGrid.text = "🎧
+Bg ON"
             showHud("🎧 Background Play ON")
         } else {
             stopService(Intent(this, BackgroundAudioService::class.java))
-            binding.pillBgPlay.text = "🎧 Bg Play"
-            binding.pillBgPlay.setBackgroundResource(R.drawable.bg_glass_pill)
+            binding.pillBgPlayGrid.text = "🎧
+Bg Play"
             showHud("🎧 Background Play OFF")
         }
     }
@@ -708,8 +749,8 @@ class PlayerActivity : AppCompatActivity() {
         if (sleepAtEndOfVideo) {
             sleepAtEndOfVideo = false
             engine.setPlaying(false)
-            binding.pillSleep.text = "⏱ Sleep"
-            binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
+            binding.pillSleep.text = "⏱
+Timer"
             showHud("Sleep Timer Reached")
             return
         }
@@ -748,8 +789,8 @@ class PlayerActivity : AppCompatActivity() {
         controlsVisible = visible
         val vis = if (visible && !binding.gestureOverlay.isScreenLocked) View.VISIBLE else View.GONE
         binding.topControlBar.visibility = vis
-        binding.centerTransportBar.visibility = vis
         binding.bottomControlBar.visibility = vis
+        if (!visible) binding.moreToolsGrid.visibility = View.GONE
         if (visible) scheduleControlsAutoHide() else handler.removeCallbacks(hideControlsRunnable)
     }
 
