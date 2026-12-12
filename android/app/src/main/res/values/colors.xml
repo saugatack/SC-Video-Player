@@ -5,6 +5,7 @@
     <color name="sc_surface_elevated">#1C2331</color>
     <color name="sc_stroke">#263042</color>
     <color name="sc_accent">#4DA6FF</color>
+    <color name="sc_accent_violet">#6C5CE7</color>
     <color name="sc_accent_soft">#244DA6FF</color>
     <color name="sc_text_primary">#F3F6FA</color>
     <color name="sc_text_secondary">#8C99AE</color>
