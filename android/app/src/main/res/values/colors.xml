@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sc_bg">#0F1117</color>
+    <color name="sc_surface">#1A1E29</color>
+    <color name="sc_accent">#29B6F6</color>
+    <color name="sc_text_primary">#FFFFFF</color>
+    <color name="sc_text_secondary">#B0BEC5</color>
+    <color name="sc_overlay_bg">#99000000</color>
+</resources>

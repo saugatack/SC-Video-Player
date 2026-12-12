@@ -1,0 +1,2 @@
+-keep class is.xyz.mpv.** { *; }
+-keep class com.scvideoplayer.** { *; }
