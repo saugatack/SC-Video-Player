@@ -434,8 +434,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.pillRepeat.setOnClickListener {
             val all = RepeatMode.values()
             repeatMode = all[(repeatMode.ordinal + 1) % all.size]
-            binding.pillRepeat.text = "🔂
-${repeatMode.label}"
+            binding.pillRepeat.text = "🔂\n${repeatMode.label}"
             showHud("Mode: ${repeatMode.name.replace('_', ' ')}")
         }
 
@@ -639,16 +638,14 @@ ${repeatMode.label}"
         when {
             engine.loopPointA < 0L -> {
                 engine.loopPointA = engine.getCurrentPositionMs()
-                binding.pillAbLoop.text = "🔁
-A-?"
+                binding.pillAbLoop.text = "🔁\nA-?"
                 showHud("Loop Point A: ${formatMs(engine.loopPointA)}")
             }
             engine.loopPointB <= engine.loopPointA -> {
                 val b = engine.getCurrentPositionMs()
                 if (b > engine.loopPointA + 500L) {
                     engine.loopPointB = b
-                    binding.pillAbLoop.text = "🔁
-A-B ON"
+                    binding.pillAbLoop.text = "🔁\nA-B ON"
                     showHud("A-B Loop Active")
                 } else {
                     showHud("Point B must be after A")
@@ -657,8 +654,7 @@ A-B ON"
             else -> {
                 engine.loopPointA = -1L
                 engine.loopPointB = -1L
-                binding.pillAbLoop.text = "🔁
-A-B"
+                binding.pillAbLoop.text = "🔁\nA-B"
                 showHud("A-B Loop Cleared")
             }
         }
@@ -674,27 +670,23 @@ A-B"
                 sleepAtEndOfVideo = false
                 when (val m = mins[which]) {
                     0 -> {
-                        binding.pillSleep.text = "⏱
-Timer"
+                        binding.pillSleep.text = "⏱\nTimer"
                         showHud("Sleep Timer Off")
                     }
                     -1 -> {
                         sleepAtEndOfVideo = true
-                        binding.pillSleep.text = "⏱
-End"
+                        binding.pillSleep.text = "⏱\nEnd"
                         showHud("Sleep after this video")
                     }
                     else -> {
                         val r = Runnable {
                             engine.setPlaying(false)
-                            binding.pillSleep.text = "⏱
-Timer"
+                            binding.pillSleep.text = "⏱\nTimer"
                             showHud("Sleep Timer Paused")
                         }
                         sleepTimerRunnable = r
                         handler.postDelayed(r, m * 60_000L)
-                        binding.pillSleep.text = "⏱
-${m}m"
+                        binding.pillSleep.text = "⏱\n${m}m"
                         showHud("Sleep in ${m}m")
                     }
                 }
@@ -722,13 +714,11 @@ ${m}m"
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
             else startService(svc)
-            binding.pillBgPlayGrid.text = "🎧
-Bg ON"
+            binding.pillBgPlayGrid.text = "🎧\nBg ON"
             showHud("🎧 Background Play ON")
         } else {
             stopService(Intent(this, BackgroundAudioService::class.java))
-            binding.pillBgPlayGrid.text = "🎧
-Bg Play"
+            binding.pillBgPlayGrid.text = "🎧\nBg Play"
             showHud("🎧 Background Play OFF")
         }
     }
@@ -749,8 +739,7 @@ Bg Play"
         if (sleepAtEndOfVideo) {
             sleepAtEndOfVideo = false
             engine.setPlaying(false)
-            binding.pillSleep.text = "⏱
-Timer"
+            binding.pillSleep.text = "⏱\nTimer"
             showHud("Sleep Timer Reached")
             return
         }
