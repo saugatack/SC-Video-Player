@@ -71,5 +71,5 @@ dependencies {
     implementation("androidx.media3:media3-session:$media3Version")
 
     // Engine A: libmpv (plays every codec + broken WebM exact seeking)
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    implementation("dev.jdtech.mpv:libmpv:0.5.1")
 }
