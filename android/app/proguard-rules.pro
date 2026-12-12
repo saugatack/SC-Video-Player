@@ -1,2 +1,2 @@
--keep class is.xyz.mpv.** { *; }
+-keep class dev.jdtech.mpv.** { *; }
 -keep class com.scvideoplayer.** { *; }

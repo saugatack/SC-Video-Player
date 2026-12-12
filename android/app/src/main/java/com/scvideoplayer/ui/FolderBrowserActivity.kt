@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.Size
 import android.view.LayoutInflater
 import android.view.View
@@ -38,6 +40,7 @@ class FolderBrowserActivity : AppCompatActivity() {
 
     private var folders: List<VideoFolder> = emptyList()
     private var selectedFolder: VideoFolder? = null
+    private var searchQuery: String = ""
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -69,13 +72,28 @@ class FolderBrowserActivity : AppCompatActivity() {
 
         binding.rvMediaList.layoutManager = LinearLayoutManager(this)
         binding.btnRefresh.setOnClickListener { refreshLibrary() }
+        binding.btnBrowserSettings.setOnClickListener {
+            SettingsDialogHelper.showPlayerSettings(this, stateStore) {
+                renderCurrentView()
+            }
+        }
         binding.btnOpenAnyFile.setOnClickListener {
             openFileLauncher.launch(arrayOf("video/*", "application/octet-stream", "*/*"))
         }
         binding.btnBackFolder.setOnClickListener {
             selectedFolder = null
+            binding.etSearch.setText("")
             renderCurrentView()
         }
+
+        binding.etSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString()?.trim().orEmpty()
+                renderCurrentView()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
 
         requestStoragePermissionsIfNeeded()
     }
@@ -89,6 +107,7 @@ class FolderBrowserActivity : AppCompatActivity() {
     override fun onBackPressed() {
         if (selectedFolder != null) {
             selectedFolder = null
+            binding.etSearch.setText("")
             renderCurrentView()
         } else {
             super.onBackPressed()
@@ -128,23 +147,41 @@ class FolderBrowserActivity : AppCompatActivity() {
 
     private fun renderCurrentView() {
         val folder = selectedFolder
+        val q = searchQuery.lowercase()
+
         if (folder == null) {
             binding.btnBackFolder.visibility = View.GONE
             binding.tvHeaderTitle.text = "SC Video Player"
-            binding.tvStatusBanner.text = "${folders.size} folders found • Use Open File for any .webm"
-            binding.rvMediaList.adapter = FolderAdapter(folders) { clicked ->
-                selectedFolder = clicked
-                renderCurrentView()
+
+            if (q.isNotEmpty()) {
+                val allMatches = folders.flatMap { it.videos }.filter { it.title.lowercase().contains(q) }
+                binding.tvStatusBanner.text = "${allMatches.size} matching video(s)"
+                binding.rvMediaList.adapter = VideoAdapter(allMatches) { idx ->
+                    launchPlayer(
+                        uris = ArrayList(allMatches.map { it.uri.toString() }),
+                        titles = ArrayList(allMatches.map { it.title }),
+                        paths = ArrayList(allMatches.map { it.filePath ?: "" }),
+                        startIndex = idx
+                    )
+                }
+            } else {
+                val totalVideos = folders.sumOf { it.videos.size }
+                binding.tvStatusBanner.text = "${folders.size} folders • $totalVideos videos"
+                binding.rvMediaList.adapter = FolderAdapter(folders) { clicked ->
+                    selectedFolder = clicked
+                    renderCurrentView()
+                }
             }
         } else {
             binding.btnBackFolder.visibility = View.VISIBLE
             binding.tvHeaderTitle.text = folder.name
-            binding.tvStatusBanner.text = "${folder.videos.size} videos in ${folder.name}"
-            binding.rvMediaList.adapter = VideoAdapter(folder.videos) { idx ->
+            val visibleVideos = if (q.isEmpty()) folder.videos else folder.videos.filter { it.title.lowercase().contains(q) }
+            binding.tvStatusBanner.text = "${visibleVideos.size} video(s) in ${folder.name}"
+            binding.rvMediaList.adapter = VideoAdapter(visibleVideos) { idx ->
                 launchPlayer(
-                    uris = ArrayList(folder.videos.map { it.uri.toString() }),
-                    titles = ArrayList(folder.videos.map { it.title }),
-                    paths = ArrayList(folder.videos.map { it.filePath ?: "" }),
+                    uris = ArrayList(visibleVideos.map { it.uri.toString() }),
+                    titles = ArrayList(visibleVideos.map { it.title }),
+                    paths = ArrayList(visibleVideos.map { it.filePath ?: "" }),
                     startIndex = idx
                 )
             }
@@ -186,6 +223,15 @@ class FolderBrowserActivity : AppCompatActivity() {
             holder.b.tvTitle.text = item.name
             holder.b.tvSubtitle.text = "${item.videos.size} video(s)"
             holder.b.tvBadge.text = "FOLDER"
+            holder.b.pbResume.visibility = View.GONE
+            holder.b.tvResumeChip.visibility = View.GONE
+
+            item.videos.firstOrNull()?.let { firstVid ->
+                lifecycleScope.launch {
+                    val bmp = loadVideoThumb(firstVid)
+                    if (bmp != null) holder.b.ivThumb.setImageBitmap(bmp)
+                }
+            }
             holder.b.root.setOnClickListener { onClick(item) }
         }
     }
@@ -206,13 +252,30 @@ class FolderBrowserActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
+            val uriStr = item.uri.toString()
+            val resumeMs = stateStore.getPosition(uriStr, item.filePath, item.title)
+            val savedDur = stateStore.getSavedDuration(uriStr, item.filePath, item.title)
+            val effectiveDur = if (item.durationMs > 0L) item.durationMs else savedDur
+
             holder.b.tvTitle.text = item.title
-            val resumeMs = stateStore.getPosition(item.uri.toString())
             val sizeMb = item.sizeBytes / (1024.0 * 1024.0)
-            val resumeText = if (resumeMs > 2_000L) " • Resume ${formatMs(resumeMs)}" else ""
-            holder.b.tvSubtitle.text = String.format(Locale.US, "%.1f MB%s", sizeMb, resumeText)
-            holder.b.tvBadge.text = if (item.durationMs > 0) formatMs(item.durationMs) else "WEBM"
+            holder.b.tvSubtitle.text = String.format(Locale.US, "%s • %.1f MB", item.extension, sizeMb)
+            holder.b.tvBadge.text = if (effectiveDur > 0L) formatMs(effectiveDur) else item.extension
             holder.b.ivThumb.setImageResource(R.mipmap.ic_launcher)
+
+            if (resumeMs > 2_000L) {
+                holder.b.tvResumeChip.visibility = View.VISIBLE
+                holder.b.tvResumeChip.text = "▶ Resume at ${formatMs(resumeMs)}"
+                if (effectiveDur > 0L) {
+                    holder.b.pbResume.visibility = View.VISIBLE
+                    holder.b.pbResume.progress = ((resumeMs * 100L) / effectiveDur).toInt().coerceIn(2, 100)
+                } else {
+                    holder.b.pbResume.visibility = View.GONE
+                }
+            } else {
+                holder.b.tvResumeChip.visibility = View.GONE
+                holder.b.pbResume.visibility = View.GONE
+            }
 
             lifecycleScope.launch {
                 val bmp = loadVideoThumb(item)
@@ -225,7 +288,7 @@ class FolderBrowserActivity : AppCompatActivity() {
     private suspend fun loadVideoThumb(item: VideoItem): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                contentResolver.loadThumbnail(item.uri, Size(160, 100), null)
+                contentResolver.loadThumbnail(item.uri, Size(224, 136), null)
             } else {
                 @Suppress("DEPRECATION")
                 ThumbnailUtils.createVideoThumbnail(

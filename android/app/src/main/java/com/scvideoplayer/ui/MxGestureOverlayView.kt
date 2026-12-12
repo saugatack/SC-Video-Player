@@ -37,13 +37,16 @@ class MxGestureOverlayView @JvmOverloads constructor(
     private var lastY = 0f
     private var pendingSeekMs = 0L
     private var isLongPressing = false
-    private val touchSlop = 24f
+    private val touchSlop = 26f
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                if (!isScreenLocked) listener?.onPinchZoom(detector.scaleFactor)
+                if (!isScreenLocked) {
+                    cancelLongPressIfActive()
+                    listener?.onPinchZoom(detector.scaleFactor)
+                }
                 return true
             }
         }
@@ -80,10 +83,21 @@ class MxGestureOverlayView @JvmOverloads constructor(
         }
     )
 
+    private fun cancelLongPressIfActive() {
+        if (isLongPressing) {
+            isLongPressing = false
+            listener?.onLongPressSpeedEnd()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (isScreenLocked) {
             if (event.actionMasked == MotionEvent.ACTION_UP) listener?.onLockedTouchAttempt()
             return true
+        }
+
+        if (event.pointerCount > 1) {
+            cancelLongPressIfActive()
         }
 
         scaleDetector.onTouchEvent(event)
@@ -132,10 +146,7 @@ class MxGestureOverlayView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (isLongPressing) {
-                    isLongPressing = false
-                    listener?.onLongPressSpeedEnd()
-                }
+                cancelLongPressIfActive()
                 if (dragMode == DragMode.SEEK) {
                     listener?.onHorizontalSeekDelta(pendingSeekMs, isFinal = true)
                 }

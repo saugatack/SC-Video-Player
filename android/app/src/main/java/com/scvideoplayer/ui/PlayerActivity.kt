@@ -22,6 +22,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import com.scvideoplayer.R
 import com.scvideoplayer.data.PlaybackStateStore
 import com.scvideoplayer.databinding.ActivityPlayerBinding
 import com.scvideoplayer.engine.AspectMode
@@ -42,6 +43,11 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLES = "extra_titles"
         const val EXTRA_PATHS = "extra_paths"
         const val EXTRA_INDEX = "extra_index"
+
+        private val MPV_PREFERRED_EXTENSIONS = setOf(
+            "webm", "mkv", "avi", "flv", "wmv", "rmvb", "rm",
+            "ts", "m2ts", "mts", "mpeg", "mpg", "vob", "ogv", "divx", "f4v", "asf"
+        )
     }
 
     private lateinit var binding: ActivityPlayerBinding
@@ -58,6 +64,7 @@ class PlayerActivity : AppCompatActivity() {
     private var controlsVisible = true
     private var isSeekingFromBar = false
     private var isBackgroundAudioEnabled = false
+    private var isNightModeEnabled = false
     private var repeatMode = RepeatMode.OFF
     private var aspectIndex = 0
     private var orientationState = 0 // 0=Auto, 1=Landscape, 2=Portrait
@@ -68,19 +75,25 @@ class PlayerActivity : AppCompatActivity() {
     private var currentVolumeVirtual = 100f // 0..200
     private var sleepTimerRunnable: Runnable? = null
     private var sleepAtEndOfVideo = false
+    private var autoSaveTicks = 0
 
     private val subtitlePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             engine.addExternalSubtitle(uri)
+            binding.btnDecoderMode.text = engine.activeMode.label
             showHud("Subtitle loaded")
         }
     }
 
     private val hideControlsRunnable = Runnable { setControlsVisible(false) }
     private val hideHudRunnable = Runnable { binding.tvCenterHud.visibility = View.GONE }
+    private val hideGaugeRunnable = Runnable { binding.gestureGaugeCard.visibility = View.GONE }
+    private val hideLeftSeekRunnable = Runnable { binding.tvLeftSeekHud.visibility = View.GONE }
+    private val hideRightSeekRunnable = Runnable { binding.tvRightSeekHud.visibility = View.GONE }
     private val resetDoubleTapRunnable = Runnable { doubleTapAccumulatedSec = 0 }
+    private val hideUnlockButtonRunnable = Runnable { binding.btnUnlockFloating.visibility = View.GONE }
 
     private val uiTickRunnable = object : Runnable {
         override fun run() {
@@ -95,6 +108,13 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
             binding.btnPlayPause.text = if (engine.isPlaying()) "⏸" else "▶"
+
+            // Persist resume position every ~5 seconds so even sudden battery death / reboot resumes cleanly
+            autoSaveTicks++
+            if (autoSaveTicks >= 12) {
+                autoSaveTicks = 0
+                saveCurrentResume(syncToDisk = false)
+            }
             handler.postDelayed(this, 400L)
         }
     }
@@ -113,12 +133,18 @@ class PlayerActivity : AppCompatActivity() {
             mpvSurface = binding.mpvSurfaceView,
             onPlaybackEnded = { runOnUiThread { handlePlaybackEnded() } }
         )
-        engine.setSubtitleStyle(stateStore.getSubScale(), stateStore.getSubPos())
+        engine.setSubtitleStyle(
+            scale = stateStore.getSubScale(),
+            verticalPosPercent = stateStore.getSubPos(),
+            colorHex = stateStore.getSubColor(),
+            backColorHex = stateStore.getSubBackColor()
+        )
 
         initVolumeAndBrightness()
         setupImmersiveSystemBars()
         setupGestureOverlay()
         setupButtons()
+        refreshDynamicLabels()
         parseIntentAndPlay(intent)
         handler.post(uiTickRunnable)
     }
@@ -126,8 +152,15 @@ class PlayerActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        saveCurrentResume()
+        saveCurrentResume(syncToDisk = true)
         parseIntentAndPlay(intent)
+    }
+
+    private fun refreshDynamicLabels() {
+        val sec = stateStore.getSeekSeconds()
+        binding.btnQuickBack.text = "⏪ ${sec}s"
+        binding.btnQuickFwd.text = "${sec}s ⏩"
+        binding.pillSpeed.text = String.format(Locale.US, "⚡ %.2gx", engine.currentSpeed)
     }
 
     private fun initVolumeAndBrightness() {
@@ -177,20 +210,32 @@ class PlayerActivity : AppCompatActivity() {
         engine.loopPointA = -1L
         engine.loopPointB = -1L
 
-        val resumeMs = stateStore.getPosition(uriStr)
+        val resumeMs = stateStore.getPosition(uriStr, path, title)
+        val defaultSpeed = stateStore.getDefaultSpeed()
 
         lifecycleScope.launch {
             val probe = WebmClusterScanner.probeUri(this@PlayerActivity, uri, path)
             engine.scannedWebmDurationMs = probe.scannedDurationMs
-            val chosenMode = if (probe.needsMpvFallback || title.endsWith(".webm", true) || title.endsWith(".mkv", true) || title.endsWith(".avi", true) || title.endsWith(".flv", true) || title.endsWith(".wmv", true)) {
-                DecoderMode.HW_PLUS_MPV
-            } else {
-                DecoderMode.HW_MEDIA3
+            val ext = title.substringAfterLast('.', "").lowercase()
+
+            val chosenMode = when (stateStore.getPreferredDecoderPref()) {
+                1 -> DecoderMode.HW_MEDIA3
+                2 -> DecoderMode.HW_PLUS_MPV
+                3 -> DecoderMode.SW_MPV
+                else -> {
+                    if (probe.needsMpvFallback || ext in MPV_PREFERRED_EXTENSIONS) {
+                        DecoderMode.HW_PLUS_MPV
+                    } else {
+                        DecoderMode.HW_MEDIA3
+                    }
+                }
             }
-            engine.load(uri, path, chosenMode, resumeMs)
+
+            engine.load(uri, path, chosenMode, resumeMs, defaultSpeed)
             binding.btnDecoderMode.text = chosenMode.label
+            refreshDynamicLabels()
             if (resumeMs > 2_000L) {
-                showHud("Resumed at ${formatMs(resumeMs)}")
+                showHud("▶ Resumed at ${formatMs(resumeMs)}")
             }
         }
         scheduleControlsAutoHide()
@@ -203,35 +248,47 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onDoubleTapLeft() {
+                val step = stateStore.getSeekSeconds()
                 handler.removeCallbacks(resetDoubleTapRunnable)
-                doubleTapAccumulatedSec = if (doubleTapAccumulatedSec < 0) doubleTapAccumulatedSec - 10 else -10
-                engine.seekBySeconds(-10)
-                showHud("${doubleTapAccumulatedSec}s")
-                handler.postDelayed(resetDoubleTapRunnable, 900L)
+                doubleTapAccumulatedSec = if (doubleTapAccumulatedSec < 0) doubleTapAccumulatedSec - step else -step
+                engine.seekBySeconds(-step)
+                binding.tvLeftSeekHud.text = "⏪ ${doubleTapAccumulatedSec}s"
+                binding.tvLeftSeekHud.visibility = View.VISIBLE
+                handler.removeCallbacks(hideLeftSeekRunnable)
+                handler.postDelayed(hideLeftSeekRunnable, 900L)
+                handler.postDelayed(resetDoubleTapRunnable, 950L)
             }
 
             override fun onDoubleTapRight() {
+                val step = stateStore.getSeekSeconds()
                 handler.removeCallbacks(resetDoubleTapRunnable)
-                doubleTapAccumulatedSec = if (doubleTapAccumulatedSec > 0) doubleTapAccumulatedSec + 10 else 10
-                engine.seekBySeconds(10)
-                showHud("+${doubleTapAccumulatedSec}s")
-                handler.postDelayed(resetDoubleTapRunnable, 900L)
+                doubleTapAccumulatedSec = if (doubleTapAccumulatedSec > 0) doubleTapAccumulatedSec + step else step
+                engine.seekBySeconds(step)
+                binding.tvRightSeekHud.text = "⏩ +${doubleTapAccumulatedSec}s"
+                binding.tvRightSeekHud.visibility = View.VISIBLE
+                handler.removeCallbacks(hideRightSeekRunnable)
+                handler.postDelayed(hideRightSeekRunnable, 900L)
+                handler.postDelayed(resetDoubleTapRunnable, 950L)
             }
 
             override fun onDoubleTapCenter() {
                 val nowPlaying = engine.togglePlayPause()
-                showHud(if (nowPlaying) "▶ Play" else "⏸ Pause")
+                binding.btnPlayPause.text = if (nowPlaying) "⏸" else "▶"
+                showHud(if (nowPlaying) "▶ Playing" else "⏸ Paused")
             }
 
             override fun onLongPressSpeedStart() {
                 speedBeforeLongPress = engine.currentSpeed
-                engine.setPlaybackSpeed(2.0f)
-                showHud("⏩ 2.0x Speed", persistent = true)
+                val holdSpd = stateStore.getHoldSpeed()
+                engine.setPlaybackSpeed(holdSpd)
+                binding.tvHoldSpeedPill.text = String.format(Locale.US, "⏩ %.2gx Speed", holdSpd)
+                binding.tvHoldSpeedPill.visibility = View.VISIBLE
             }
 
             override fun onLongPressSpeedEnd() {
                 engine.setPlaybackSpeed(speedBeforeLongPress)
-                binding.tvCenterHud.visibility = View.GONE
+                binding.tvHoldSpeedPill.visibility = View.GONE
+                refreshDynamicLabels()
             }
 
             override fun onVerticalBrightnessDelta(deltaFraction: Float) {
@@ -239,7 +296,8 @@ class PlayerActivity : AppCompatActivity() {
                 val lp = window.attributes
                 lp.screenBrightness = currentBrightness
                 window.attributes = lp
-                showHud("☀ Brightness ${(currentBrightness * 100).toInt()}%")
+                val pct = (currentBrightness * 100).toInt()
+                showGestureGauge("☀", pct, 100, "Brightness $pct%")
             }
 
             override fun onVerticalVolumeDelta(deltaFraction: Float) {
@@ -247,9 +305,10 @@ class PlayerActivity : AppCompatActivity() {
                 val maxSys = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                 val sysTarget = ((currentVolumeVirtual.coerceAtMost(100f) / 100f) * maxSys).toInt()
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, sysTarget, 0)
-                engine.setVolumeBoost(currentVolumeVirtual.toInt())
-                val boostTag = if (currentVolumeVirtual > 100f) " (BOOST)" else ""
-                showHud("🔊 Volume ${currentVolumeVirtual.toInt()}%$boostTag")
+                val volInt = currentVolumeVirtual.toInt()
+                engine.setVolumeBoost(volInt)
+                val label = if (volInt > 100) "Volume $volInt% (BOOST)" else "Volume $volInt%"
+                showGestureGauge(if (volInt == 0) "🔇" else "🔊", volInt, 200, label)
             }
 
             override fun onHorizontalSeekDelta(deltaMs: Long, isFinal: Boolean) {
@@ -257,13 +316,17 @@ class PlayerActivity : AppCompatActivity() {
                 val dur = engine.getDurationMs().takeIf { it > 0L } ?: Long.MAX_VALUE
                 val target = (cur + deltaMs).coerceIn(0L, dur)
                 val sign = if (deltaMs >= 0) "+" else "-"
-                showHud("${formatMs(target)} ($sign${kotlin.math.abs(deltaMs / 1000L)}s)")
+                showHud("${formatMs(target)}  ($sign${kotlin.math.abs(deltaMs / 1000L)}s)")
                 if (isFinal) engine.seekToMs(target)
             }
 
             override fun onPinchZoom(scaleFactor: Float) {
                 engine.applyPinchZoom(scaleFactor)
-                showHud("Zoom ${(binding.mpvSurfaceView.scaleX.coerceAtLeast(binding.media3PlayerView.scaleX) * 100).toInt()}%")
+                val scaleVal = kotlin.math.abs(
+                    if (engine.activeMode == DecoderMode.HW_MEDIA3) binding.media3PlayerView.scaleX
+                    else binding.mpvSurfaceView.scaleX
+                )
+                showHud("Zoom ${(scaleVal * 100).toInt()}%")
             }
 
             override fun onLockedTouchAttempt() {
@@ -274,10 +337,6 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private val hideUnlockButtonRunnable = Runnable {
-        binding.btnUnlockFloating.visibility = View.GONE
-    }
-
     private fun setupButtons() {
         binding.btnBack.setOnClickListener { finish() }
 
@@ -285,7 +344,7 @@ class PlayerActivity : AppCompatActivity() {
             val modes = DecoderMode.values()
             val labels = arrayOf(
                 "HW (Media3 ExoPlayer + WebM Scanner)",
-                "HW+ (libmpv Hardware — Best for .webm)",
+                "HW+ (libmpv Hardware — Best for .webm & all formats)",
                 "SW (libmpv Software — Plays Any Codec)"
             )
             AlertDialog.Builder(this)
@@ -302,36 +361,83 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnAudioTrack.setOnClickListener { showTrackPicker("audio", "Audio Tracks") }
         binding.btnSubtitles.setOnClickListener { showSubtitleMenu() }
-        binding.btnMoreMenu.setOnClickListener { showMoreToolsMenu() }
+        binding.btnPlayerSettings.setOnClickListener {
+            SettingsDialogHelper.showPlayerSettings(this, stateStore) {
+                refreshDynamicLabels()
+                showHud("Settings Updated")
+            }
+        }
 
-        binding.btnLock.setOnClickListener { setScreenLocked(true) }
-        binding.btnUnlockFloating.setOnClickListener { setScreenLocked(false) }
+        // Arc-Style Quick-Tools Pill Strip
+        binding.pillBgPlay.setOnClickListener { toggleBackgroundAudio() }
+        binding.pillSpeed.setOnClickListener {
+            SettingsDialogHelper.showCustomSpeedDialog(this, engine.currentSpeed, stateStore) { newSpeed ->
+                engine.setPlaybackSpeed(newSpeed)
+                refreshDynamicLabels()
+            }
+        }
+        binding.pillRepeat.setOnClickListener {
+            val all = RepeatMode.values()
+            repeatMode = all[(repeatMode.ordinal + 1) % all.size]
+            binding.pillRepeat.text = "🔁 ${repeatMode.label}"
+            binding.pillRepeat.setBackgroundResource(
+                if (repeatMode == RepeatMode.OFF) R.drawable.bg_glass_pill else R.drawable.bg_glass_pill_active
+            )
+            showHud("Mode: ${repeatMode.name.replace('_', ' ')}")
+        }
+        binding.pillPip.setOnClickListener { enterPipIfSupported() }
+        binding.pillNightMode.setOnClickListener {
+            isNightModeEnabled = !isNightModeEnabled
+            binding.nightModeOverlay.visibility = if (isNightModeEnabled) View.VISIBLE else View.GONE
+            binding.pillNightMode.setBackgroundResource(
+                if (isNightModeEnabled) R.drawable.bg_glass_pill_active else R.drawable.bg_glass_pill
+            )
+            showHud(if (isNightModeEnabled) "🌙 Night Mode ON" else "🌙 Night Mode OFF")
+        }
+        binding.pillMirror.setOnClickListener {
+            val mirrored = engine.toggleMirror()
+            binding.pillMirror.setBackgroundResource(
+                if (mirrored) R.drawable.bg_glass_pill_active else R.drawable.bg_glass_pill
+            )
+            showHud(if (mirrored) "🪞 Mirror ON" else "🪞 Mirror OFF")
+        }
+        binding.pillAbLoop.setOnClickListener { toggleAbLoop() }
+        binding.pillSleep.setOnClickListener { showSleepTimerDialog() }
+        binding.pillScreenshot.setOnClickListener { takeScreenshot() }
 
+        // Center Transport Buttons (Prev / Play-Pause / Next)
         binding.btnPlayPause.setOnClickListener {
             val playing = engine.togglePlayPause()
             binding.btnPlayPause.text = if (playing) "⏸" else "▶"
             scheduleControlsAutoHide()
         }
-
         binding.btnPrev.setOnClickListener {
             if (currentIndex > 0) {
-                saveCurrentResume()
+                saveCurrentResume(syncToDisk = true)
                 playIndex(currentIndex - 1)
             } else {
                 engine.seekToMs(0L)
+                showHud("Restarted Video")
             }
         }
-
         binding.btnNext.setOnClickListener { playNextTrack() }
 
-        binding.btnRepeatMode.setOnClickListener {
-            val all = RepeatMode.values()
-            repeatMode = all[(repeatMode.ordinal + 1) % all.size]
-            binding.btnRepeatMode.text = repeatMode.label
-            showHud("Mode: ${repeatMode.name.replace('_', ' ')}")
-        }
+        // Bottom Bar Controls
+        binding.btnLock.setOnClickListener { setScreenLocked(true) }
+        binding.btnUnlockFloating.setOnClickListener { setScreenLocked(false) }
 
-        binding.btnSpeed.setOnClickListener { showSpeedPicker() }
+        binding.btnQuickBack.setOnClickListener {
+            val step = stateStore.getSeekSeconds()
+            engine.seekBySeconds(-step)
+            showHud("⏪ -${step}s")
+            scheduleControlsAutoHide()
+        }
+        binding.btnQuickFwd.setOnClickListener {
+            val step = stateStore.getSeekSeconds()
+            engine.seekBySeconds(step)
+            showHud("⏩ +${step}s")
+            scheduleControlsAutoHide()
+        }
 
         binding.btnOrientation.setOnClickListener {
             orientationState = (orientationState + 1) % 3
@@ -420,90 +526,72 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showSubtitleMenu() {
         val options = arrayOf(
-            "Select Embedded Subtitle Track",
-            "Load External Subtitle (.srt / .ass / .vtt)",
+            "Select Embedded Subtitle Track / Off",
+            "Load External Subtitle (.srt / .ass / .ssa / .vtt)",
             "Subtitle Delay +100 ms (Current: ${engine.currentSubDelayMs} ms)",
             "Subtitle Delay -100 ms",
             "Subtitle Size Larger (Current: ${String.format(Locale.US, "%.1fx", engine.currentSubScale)})",
             "Subtitle Size Smaller",
             "Move Subtitles Up (Pos: ${engine.currentSubPos}%)",
-            "Move Subtitles Down"
+            "Move Subtitles Down",
+            "Subtitle Color (White / Yellow / Cyan / Green)",
+            "Subtitle Background Box (None / Dim / Dark)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Subtitles")
+            .setTitle("Customizable Subtitles")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> showTrackPicker("sub", "Subtitle Tracks")
                     1 -> subtitlePickerLauncher.launch(arrayOf("*/*"))
-                    2 -> showHud("Sub delay: ${engine.adjustSubtitleDelayMs(100)} ms")
-                    3 -> showHud("Sub delay: ${engine.adjustSubtitleDelayMs(-100)} ms")
-                    4 -> {
-                        val next = (engine.currentSubScale + 0.15f).coerceAtMost(2.5f)
-                        engine.setSubtitleStyle(next, engine.currentSubPos)
-                        stateStore.saveSubScale(next)
-                        showHud("Sub size: ${String.format(Locale.US, "%.1fx", next)}")
+                    2 -> {
+                        if (engine.ensureMpvForAdvancedSubtitles()) binding.btnDecoderMode.text = engine.activeMode.label
+                        showHud("Sub delay: ${engine.adjustSubtitleDelayMs(100)} ms")
                     }
-                    5 -> {
-                        val next = (engine.currentSubScale - 0.15f).coerceAtLeast(0.5f)
-                        engine.setSubtitleStyle(next, engine.currentSubPos)
-                        stateStore.saveSubScale(next)
-                        showHud("Sub size: ${String.format(Locale.US, "%.1fx", next)}")
+                    3 -> {
+                        if (engine.ensureMpvForAdvancedSubtitles()) binding.btnDecoderMode.text = engine.activeMode.label
+                        showHud("Sub delay: ${engine.adjustSubtitleDelayMs(-100)} ms")
                     }
-                    6 -> {
-                        val next = (engine.currentSubPos - 5).coerceAtLeast(15)
-                        engine.setSubtitleStyle(engine.currentSubScale, next)
-                        stateStore.saveSubPos(next)
-                        showHud("Sub position: $next%")
-                    }
-                    7 -> {
-                        val next = (engine.currentSubPos + 5).coerceAtMost(100)
-                        engine.setSubtitleStyle(engine.currentSubScale, next)
-                        stateStore.saveSubPos(next)
-                        showHud("Sub position: $next%")
-                    }
+                    4 -> applySubStyle(scale = (engine.currentSubScale + 0.15f).coerceAtMost(2.5f))
+                    5 -> applySubStyle(scale = (engine.currentSubScale - 0.15f).coerceAtLeast(0.5f))
+                    6 -> applySubStyle(pos = (engine.currentSubPos - 5).coerceAtLeast(15))
+                    7 -> applySubStyle(pos = (engine.currentSubPos + 5).coerceAtMost(100))
+                    8 -> showSubColorPicker()
+                    9 -> showSubBackColorPicker()
                 }
             }
             .show()
     }
 
-    private fun showSpeedPicker() {
-        val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f, 4.0f)
-        val labels = speeds.map { "${it}x" }.toTypedArray()
+    private fun applySubStyle(
+        scale: Float = engine.currentSubScale,
+        pos: Int = engine.currentSubPos,
+        color: String = engine.currentSubColor,
+        backColor: String = engine.currentSubBackColor
+    ) {
+        if (engine.ensureMpvForAdvancedSubtitles()) binding.btnDecoderMode.text = engine.activeMode.label
+        engine.setSubtitleStyle(scale, pos, color, backColor)
+        stateStore.saveSubScale(scale)
+        stateStore.saveSubPos(pos)
+        stateStore.saveSubColor(color)
+        stateStore.saveSubBackColor(backColor)
+        showHud("Subtitle style updated")
+    }
+
+    private fun showSubColorPicker() {
+        val names = arrayOf("White", "Yellow", "Cyan", "Mint Green")
+        val hexes = arrayOf("#FFFFFFFF", "#FFFFEB3B", "#FF00D2FF", "#FF69F0AE")
         AlertDialog.Builder(this)
-            .setTitle("Playback Speed")
-            .setItems(labels) { _, which ->
-                engine.setPlaybackSpeed(speeds[which])
-                binding.btnSpeed.text = "${speeds[which]}x"
-                showHud("Speed ${speeds[which]}x")
-            }
+            .setTitle("Subtitle Text Color")
+            .setItems(names) { _, w -> applySubStyle(color = hexes[w]) }
             .show()
     }
 
-    private fun showMoreToolsMenu() {
-        val abStatus = when {
-            engine.loopPointA >= 0 && engine.loopPointB > engine.loopPointA -> "Clear A-B Loop"
-            engine.loopPointA >= 0 -> "Set Loop Point B"
-            else -> "Set Loop Point A"
-        }
-        val bgStatus = if (isBackgroundAudioEnabled) "Disable Background Audio" else "Enable Background Audio"
-        val items = arrayOf(
-            abStatus,
-            "Sleep Timer",
-            "Picture-in-Picture (PiP)",
-            bgStatus,
-            "Capture Frame Screenshot"
-        )
+    private fun showSubBackColorPicker() {
+        val names = arrayOf("Transparent (Outline Only)", "Semi-Transparent Box", "Dark Solid Box")
+        val hexes = arrayOf("#00000000", "#77000000", "#CC000000")
         AlertDialog.Builder(this)
-            .setTitle("Player Tools")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> toggleAbLoop()
-                    1 -> showSleepTimerDialog()
-                    2 -> enterPipIfSupported()
-                    3 -> toggleBackgroundAudio()
-                    4 -> takeScreenshot()
-                }
-            }
+            .setTitle("Subtitle Background")
+            .setItems(names) { _, w -> applySubStyle(backColor = hexes[w]) }
             .show()
     }
 
@@ -511,12 +599,15 @@ class PlayerActivity : AppCompatActivity() {
         when {
             engine.loopPointA < 0L -> {
                 engine.loopPointA = engine.getCurrentPositionMs()
+                binding.pillAbLoop.text = "A-?"
+                binding.pillAbLoop.setBackgroundResource(R.drawable.bg_glass_pill_active)
                 showHud("Loop Point A: ${formatMs(engine.loopPointA)}")
             }
             engine.loopPointB <= engine.loopPointA -> {
                 val b = engine.getCurrentPositionMs()
                 if (b > engine.loopPointA + 500L) {
                     engine.loopPointB = b
+                    binding.pillAbLoop.text = "A-B ON"
                     showHud("A-B Loop Active")
                 } else {
                     showHud("Point B must be after A")
@@ -525,6 +616,8 @@ class PlayerActivity : AppCompatActivity() {
             else -> {
                 engine.loopPointA = -1L
                 engine.loopPointB = -1L
+                binding.pillAbLoop.text = "A-B"
+                binding.pillAbLoop.setBackgroundResource(R.drawable.bg_glass_pill)
                 showHud("A-B Loop Cleared")
             }
         }
@@ -539,18 +632,28 @@ class PlayerActivity : AppCompatActivity() {
                 sleepTimerRunnable?.let { handler.removeCallbacks(it) }
                 sleepAtEndOfVideo = false
                 when (val m = mins[which]) {
-                    0 -> showHud("Sleep Timer Off")
+                    0 -> {
+                        binding.pillSleep.text = "⏱ Sleep"
+                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
+                        showHud("Sleep Timer Off")
+                    }
                     -1 -> {
                         sleepAtEndOfVideo = true
+                        binding.pillSleep.text = "⏱ End"
+                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill_active)
                         showHud("Sleep after this video")
                     }
                     else -> {
                         val r = Runnable {
                             engine.setPlaying(false)
+                            binding.pillSleep.text = "⏱ Sleep"
+                            binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
                             showHud("Sleep Timer Paused")
                         }
                         sleepTimerRunnable = r
                         handler.postDelayed(r, m * 60_000L)
+                        binding.pillSleep.text = "⏱ ${m}m"
+                        binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill_active)
                         showHud("Sleep in ${m}m")
                     }
                 }
@@ -578,10 +681,14 @@ class PlayerActivity : AppCompatActivity() {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc)
             else startService(svc)
-            showHud("Background Audio ON")
+            binding.pillBgPlay.text = "🎧 Bg ON"
+            binding.pillBgPlay.setBackgroundResource(R.drawable.bg_glass_pill_active)
+            showHud("🎧 Background Play ON")
         } else {
             stopService(Intent(this, BackgroundAudioService::class.java))
-            showHud("Background Audio OFF")
+            binding.pillBgPlay.text = "🎧 Bg Play"
+            binding.pillBgPlay.setBackgroundResource(R.drawable.bg_glass_pill)
+            showHud("🎧 Background Play OFF")
         }
     }
 
@@ -592,14 +699,17 @@ class PlayerActivity : AppCompatActivity() {
         if (ok) {
             Toast.makeText(this, "Saved: ${outFile.name}", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "Switch decoder to HW+ or SW for frame screenshots", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Switch decoder to HW+ or SW for screenshots", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun handlePlaybackEnded() {
+        saveCurrentResume(syncToDisk = true)
         if (sleepAtEndOfVideo) {
             sleepAtEndOfVideo = false
             engine.setPlaying(false)
+            binding.pillSleep.text = "⏱ Sleep"
+            binding.pillSleep.setBackgroundResource(R.drawable.bg_glass_pill)
             showHud("Sleep Timer Reached")
             return
         }
@@ -609,8 +719,7 @@ class PlayerActivity : AppCompatActivity() {
                 engine.setPlaying(true)
             }
             RepeatMode.REPEAT_ALL -> {
-                val next = (currentIndex + 1) % playlistUris.size
-                playIndex(next)
+                playIndex((currentIndex + 1) % playlistUris.size)
             }
             RepeatMode.SHUFFLE -> {
                 val next = if (playlistUris.size > 1) Random.nextInt(playlistUris.size) else 0
@@ -626,7 +735,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun playNextTrack() {
         if (playlistUris.size <= 1) return
-        saveCurrentResume()
+        saveCurrentResume(syncToDisk = true)
         val next = if (repeatMode == RepeatMode.SHUFFLE) {
             Random.nextInt(playlistUris.size)
         } else {
@@ -639,6 +748,7 @@ class PlayerActivity : AppCompatActivity() {
         controlsVisible = visible
         val vis = if (visible && !binding.gestureOverlay.isScreenLocked) View.VISIBLE else View.GONE
         binding.topControlBar.visibility = vis
+        binding.centerTransportBar.visibility = vis
         binding.bottomControlBar.visibility = vis
         if (visible) scheduleControlsAutoHide() else handler.removeCallbacks(hideControlsRunnable)
     }
@@ -648,32 +758,51 @@ class PlayerActivity : AppCompatActivity() {
         handler.postDelayed(hideControlsRunnable, 4000L)
     }
 
-    private fun showHud(text: String, persistent: Boolean = false) {
+    private fun showHud(text: String) {
         binding.tvCenterHud.text = text
         binding.tvCenterHud.visibility = View.VISIBLE
         handler.removeCallbacks(hideHudRunnable)
-        if (!persistent) {
-            handler.postDelayed(hideHudRunnable, 1200L)
-        }
+        handler.postDelayed(hideHudRunnable, 1200L)
     }
 
-    private fun saveCurrentResume() {
+    private fun showGestureGauge(icon: String, value: Int, maxVal: Int, label: String) {
+        binding.tvGaugeIcon.text = icon
+        binding.pbGestureGauge.max = maxVal
+        binding.pbGestureGauge.progress = value.coerceIn(0, maxVal)
+        binding.tvGaugeLabel.text = label
+        binding.gestureGaugeCard.visibility = View.VISIBLE
+        handler.removeCallbacks(hideGaugeRunnable)
+        handler.postDelayed(hideGaugeRunnable, 950L)
+    }
+
+    private fun saveCurrentResume(syncToDisk: Boolean) {
         val uriStr = playlistUris.getOrNull(currentIndex) ?: return
-        stateStore.savePosition(uriStr, engine.getCurrentPositionMs(), engine.getDurationMs())
+        val path = playlistPaths.getOrNull(currentIndex)
+        val title = playlistTitles.getOrNull(currentIndex)
+        val pos = engine.getCurrentPositionMs()
+        val dur = engine.getDurationMs()
+        if (pos >= 2_000L || (dur > 15_000L && pos >= dur - 4_000L)) {
+            stateStore.savePosition(uriStr, path, title, pos, dur, syncToDisk)
+        }
     }
 
     override fun onPause() {
         super.onPause()
-        saveCurrentResume()
-        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        saveCurrentResume(syncToDisk = true)
+        val inPip = isInPictureInPictureMode
         if (!inPip && !isBackgroundAudioEnabled) {
             engine.setPlaying(false)
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        saveCurrentResume(syncToDisk = true)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        saveCurrentResume()
+        saveCurrentResume(syncToDisk = true)
         handler.removeCallbacksAndMessages(null)
         stopService(Intent(this, BackgroundAudioService::class.java))
         engine.releaseEngines()

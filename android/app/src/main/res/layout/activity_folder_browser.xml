@@ -5,66 +5,107 @@
     android:background="@color/sc_bg"
     android:orientation="vertical">
 
+    <!-- Arc-Style Sleek Header -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="62dp"
         android:background="@color/sc_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
-
-        <Button
-            android:id="@+id/btnBackFolder"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="44dp"
-            android:text="←"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="20sp"
-            android:visibility="gone" />
+        android:paddingHorizontal="14dp">
 
         <TextView
-            android:id="@+id/tvHeaderTitle"
+            android:id="@+id/btnBackFolder"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_circle_btn"
+            android:gravity="center"
+            android:text="←"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="18sp"
+            android:visibility="gone" />
+
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="SC Video Player"
-            android:textColor="@color/sc_text_primary"
-            android:textSize="19sp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvHeaderTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="SC Video Player"
+                android:textColor="@color/sc_text_primary"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvStatusBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="All Formats • Dual Engine"
+                android:textColor="@color/sc_accent"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnOpenAnyFile"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_glass_pill_active"
+            android:gravity="center"
+            android:paddingHorizontal="12dp"
+            android:text="+ Open"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/btnOpenAnyFile"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="Open File"
-            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/btnBrowserSettings"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_circle_btn"
+            android:gravity="center"
+            android:text="⚙"
+            android:textColor="@color/sc_text_primary"
+            android:textSize="16sp" />
 
-        <Button
+        <TextView
             android:id="@+id/btnRefresh"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:minWidth="44dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_circle_btn"
+            android:gravity="center"
             android:text="↻"
             android:textColor="@color/sc_accent"
-            android:textSize="18sp" />
+            android:textSize="17sp" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvStatusBanner"
+    <!-- Search Bar -->
+    <EditText
+        android:id="@+id/etSearch"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#151924"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="8dp"
-        android:text="Tap a folder or use Open File for any .webm / .mkv / .mp4 video"
-        android:textColor="@color/sc_text_secondary"
-        android:textSize="12sp" />
+        android:layout_height="42dp"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_search_box"
+        android:hint="Search videos or folders..."
+        android:imeOptions="actionSearch"
+        android:inputType="text"
+        android:maxLines="1"
+        android:paddingHorizontal="16dp"
+        android:textColor="@color/sc_text_primary"
+        android:textColorHint="@color/sc_text_secondary"
+        android:textSize="14sp" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvMediaList"
@@ -72,5 +113,6 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:clipToPadding="false"
-        android:paddingVertical="6dp" />
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp" />
 </LinearLayout>

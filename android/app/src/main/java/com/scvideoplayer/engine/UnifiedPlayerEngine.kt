@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.jdtech.mpv.MPVLib
+import java.util.Locale
 
 enum class DecoderMode(val label: String) {
     HW_MEDIA3("HW"),
@@ -77,6 +78,12 @@ class UnifiedPlayerEngine(
         private set
     var currentSubPos: Int = 95
         private set
+    var currentSubColor: String = "#FFFFFFFF"
+        private set
+    var currentSubBackColor: String = "#00000000"
+        private set
+    var isMirrored: Boolean = false
+        private set
 
     init {
         mpvSurface.holder.addCallback(this)
@@ -86,19 +93,22 @@ class UnifiedPlayerEngine(
         uri: Uri,
         resolvedPath: String?,
         preferredMode: DecoderMode,
-        resumeMs: Long = 0L
+        resumeMs: Long = 0L,
+        initialSpeed: Float = 1.0f
     ) {
         currentUri = uri
         currentPath = resolvedPath
         activeMode = preferredMode
+        currentSpeed = initialSpeed.coerceIn(0.25f, 4.0f)
         mpvEndTriggered = false
+        isMirrored = false
 
         releaseEngines()
 
         if (activeMode == DecoderMode.HW_MEDIA3) {
             mpvSurface.visibility = View.GONE
             media3View.visibility = View.VISIBLE
-            startMedia3(uri, resumeMs)
+            startMedia3(uri, resumeMs, currentSpeed)
         } else {
             media3View.visibility = View.GONE
             mpvSurface.visibility = View.VISIBLE
@@ -106,7 +116,8 @@ class UnifiedPlayerEngine(
                 uri = uri,
                 resolvedPath = resolvedPath,
                 hwdec = (activeMode == DecoderMode.HW_PLUS_MPV),
-                resumeMs = resumeMs
+                resumeMs = resumeMs,
+                initialSpeed = currentSpeed
             )
         }
     }
@@ -114,16 +125,16 @@ class UnifiedPlayerEngine(
     fun switchDecoderLive(newMode: DecoderMode) {
         val pos = getCurrentPositionMs()
         val uri = currentUri ?: return
-        load(uri, currentPath, newMode, pos)
-        setPlaybackSpeed(currentSpeed)
+        load(uri, currentPath, newMode, pos, currentSpeed)
         setVolumeBoost(currentVolumePercent)
     }
 
-    private fun startMedia3(uri: Uri, resumeMs: Long) {
+    private fun startMedia3(uri: Uri, resumeMs: Long, initialSpeed: Float) {
         val player = ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             prepare()
-            if (resumeMs > 0L) seekTo(resumeMs)
+            if (resumeMs > 2_000L) seekTo(resumeMs)
+            playbackParameters = PlaybackParameters(initialSpeed)
             playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -147,7 +158,13 @@ class UnifiedPlayerEngine(
         media3View.player = player
     }
 
-    private fun startMpv(uri: Uri, resolvedPath: String?, hwdec: Boolean, resumeMs: Long) {
+    private fun startMpv(
+        uri: Uri,
+        resolvedPath: String?,
+        hwdec: Boolean,
+        resumeMs: Long,
+        initialSpeed: Float
+    ) {
         MPVLib.create(context.applicationContext)
         MPVLib.setOptionString("vo", "gpu")
         MPVLib.setOptionString("gpu-context", "android")
@@ -161,8 +178,15 @@ class UnifiedPlayerEngine(
         MPVLib.setOptionString("volume-max", "200")
         MPVLib.setOptionString("keep-open", "yes")
         MPVLib.setOptionString("sub-auto", "fuzzy")
-        MPVLib.setOptionString("sub-scale", currentSubScale.toString())
+        MPVLib.setOptionString("sub-scale", String.format(Locale.US, "%.2f", currentSubScale))
         MPVLib.setOptionString("sub-pos", currentSubPos.toString())
+        MPVLib.setOptionString("sub-color", currentSubColor)
+        MPVLib.setOptionString("sub-back-color", currentSubBackColor)
+        MPVLib.setOptionString("speed", String.format(Locale.US, "%.2f", initialSpeed))
+        // Native start= option ensures rock-solid next-day resume even on broken .webm files
+        if (resumeMs > 2_000L) {
+            MPVLib.setOptionString("start", String.format(Locale.US, "%.3f", resumeMs / 1000.0))
+        }
         MPVLib.init()
         mpvInitialized = true
 
@@ -172,9 +196,6 @@ class UnifiedPlayerEngine(
 
         val targetSource = resolveMpvPlayableTarget(uri, resolvedPath)
         MPVLib.command(arrayOf("loadfile", targetSource))
-        if (resumeMs > 1000L) {
-            MPVLib.setPropertyDouble("time-pos", resumeMs / 1000.0)
-        }
     }
 
     private fun resolveMpvPlayableTarget(uri: Uri, resolvedPath: String?): String {
@@ -208,7 +229,7 @@ class UnifiedPlayerEngine(
         if (activeMode == DecoderMode.HW_MEDIA3) {
             exoPlayer?.seekTo(safeMs)
         } else if (mpvInitialized) {
-            MPVLib.command(arrayOf("seek", (safeMs / 1000.0).toString(), "absolute+exact"))
+            MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.3f", safeMs / 1000.0), "absolute+exact"))
         }
     }
 
@@ -259,6 +280,16 @@ class UnifiedPlayerEngine(
         }
     }
 
+    fun toggleMirror(): Boolean {
+        isMirrored = !isMirrored
+        if (activeMode == DecoderMode.HW_MEDIA3) {
+            media3View.scaleX = if (isMirrored) -kotlin.math.abs(media3View.scaleX) else kotlin.math.abs(media3View.scaleX)
+        } else if (mpvInitialized) {
+            MPVLib.setPropertyString("vf", if (isMirrored) "hflip" else "")
+        }
+        return isMirrored
+    }
+
     fun setAspectMode(mode: AspectMode) {
         if (activeMode == DecoderMode.HW_MEDIA3) {
             media3View.resizeMode = when (mode) {
@@ -267,7 +298,7 @@ class UnifiedPlayerEngine(
                 AspectMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                 AspectMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
             }
-            media3View.scaleX = 1f
+            media3View.scaleX = if (isMirrored) -1f else 1f
             media3View.scaleY = 1f
         } else if (mpvInitialized) {
             when (mode) {
@@ -299,9 +330,9 @@ class UnifiedPlayerEngine(
 
     fun applyPinchZoom(scaleFactor: Float) {
         val targetView: View = if (activeMode == DecoderMode.HW_MEDIA3) media3View else mpvSurface
-        val nextScale = (targetView.scaleX * scaleFactor).coerceIn(0.6f, 3.0f)
-        targetView.scaleX = nextScale
-        targetView.scaleY = nextScale
+        val absScale = (kotlin.math.abs(targetView.scaleX) * scaleFactor).coerceIn(0.6f, 3.0f)
+        targetView.scaleX = if (activeMode == DecoderMode.HW_MEDIA3 && isMirrored) -absScale else absScale
+        targetView.scaleY = absScale
     }
 
     fun listTracks(type: String): List<TrackInfoItem> {
@@ -371,50 +402,49 @@ class UnifiedPlayerEngine(
         }
     }
 
+    fun ensureMpvForAdvancedSubtitles(): Boolean {
+        if (activeMode == DecoderMode.HW_MEDIA3) {
+            switchDecoderLive(DecoderMode.HW_PLUS_MPV)
+            return true
+        }
+        return false
+    }
+
     fun addExternalSubtitle(subUri: Uri) {
-        if (activeMode != DecoderMode.HW_MEDIA3 && mpvInitialized) {
-            // Copy external subtitle to app cache so libmpv can read it cleanly on Android 11+
-            val cachedFile = java.io.File(context.cacheDir, "ext_sub_${System.currentTimeMillis()}.srt")
+        if (activeMode == DecoderMode.HW_MEDIA3) {
+            switchDecoderLive(DecoderMode.HW_PLUS_MPV)
+        }
+        if (mpvInitialized) {
+            val ext = subUri.lastPathSegment?.substringAfterLast('.', "srt")?.lowercase() ?: "srt"
+            val safeExt = if (ext in setOf("srt", "ass", "ssa", "vtt", "sub")) ext else "srt"
+            val cachedFile = java.io.File(context.cacheDir, "ext_sub_${System.currentTimeMillis()}.$safeExt")
             runCatching {
                 context.contentResolver.openInputStream(subUri)?.use { input ->
                     cachedFile.outputStream().use { output -> input.copyTo(output) }
                 }
                 MPVLib.command(arrayOf("sub-add", cachedFile.absolutePath, "select"))
             }
-        } else {
-            val uri = currentUri ?: return
-            val pos = getCurrentPositionMs()
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            exoPlayer?.apply {
-                setMediaItem(
-                    MediaItem.Builder()
-                        .setUri(uri)
-                        .setSubtitleConfigurations(listOf(subConfig))
-                        .build()
-                )
-                prepare()
-                seekTo(pos)
-                play()
-            }
         }
     }
 
     fun adjustSubtitleDelayMs(deltaMs: Long): Long {
         currentSubDelayMs += deltaMs
-        if (activeMode != DecoderMode.HW_MEDIA3 && mpvInitialized) {
+        if (mpvInitialized) {
             MPVLib.setPropertyDouble("sub-delay", currentSubDelayMs / 1000.0)
         }
         return currentSubDelayMs
     }
 
-    fun setSubtitleStyle(scale: Float, verticalPosPercent: Int) {
+    fun setSubtitleStyle(scale: Float, verticalPosPercent: Int, colorHex: String, backColorHex: String) {
         currentSubScale = scale.coerceIn(0.5f, 2.5f)
         currentSubPos = verticalPosPercent.coerceIn(15, 100)
-        if (activeMode != DecoderMode.HW_MEDIA3 && mpvInitialized) {
+        currentSubColor = colorHex
+        currentSubBackColor = backColorHex
+        if (mpvInitialized) {
             MPVLib.setPropertyDouble("sub-scale", currentSubScale.toDouble())
             MPVLib.setPropertyInt("sub-pos", currentSubPos)
+            MPVLib.setPropertyString("sub-color", currentSubColor)
+            MPVLib.setPropertyString("sub-back-color", currentSubBackColor)
         }
     }
 

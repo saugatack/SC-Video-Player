@@ -11,8 +11,8 @@ android {
         applicationId = "com.scvideoplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
     }
 
     splits {
@@ -70,6 +70,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
 
-    // Engine A: libmpv (plays every codec + broken WebM exact seeking)
+    // Engine A: libmpv (all formats + broken WebM exact seeking + styled ASS subtitles)
     implementation("dev.jdtech.mpv:libmpv:0.5.1")
 }
