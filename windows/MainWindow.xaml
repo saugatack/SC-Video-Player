@@ -4,15 +4,17 @@
         xmlns:wf="clr-namespace:System.Windows.Forms;assembly=System.Windows.Forms"
         xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         Title="SC Video Player"
-        Width="1100" Height="680"
+        Width="1120" Height="680"
         Background="#0F1117"
         AllowDrop="True"
         Drop="Window_Drop"
-        KeyDown="Window_KeyDown"
-        KeyUp="Window_KeyUp"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        PreviewKeyUp="Window_PreviewKeyUp"
+        PreviewMouseWheel="Window_PreviewMouseWheel"
+        Deactivated="Window_Deactivated"
         Closing="Window_Closing">
 
-    <Grid>
+    <Grid x:Name="RootGrid" Focusable="True">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -25,12 +27,13 @@
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
                     <Button x:Name="BtnOpen" Content="Open Video" Click="BtnOpen_Click" Margin="0,0,6,0" Padding="10,4"/>
                     <Button x:Name="BtnLoadSub" Content="Load Sub" Click="BtnLoadSub_Click" Margin="0,0,6,0" Padding="8,4"/>
-                    <Button x:Name="BtnSubCycle" Content="CC Cycle" Click="BtnSubCycle_Click" Margin="0,0,6,0" Padding="8,4"/>
-                    <Button x:Name="BtnAudioCycle" Content="Audio" Click="BtnAudioCycle_Click" Margin="0,0,6,0" Padding="8,4"/>
+                    <Button x:Name="BtnSubCycle" Content="Sub (V)" Click="BtnSubCycle_Click" Margin="0,0,6,0" Padding="8,4"/>
+                    <Button x:Name="BtnAudioCycle" Content="Audio (C)" Click="BtnAudioCycle_Click" Margin="0,0,6,0" Padding="8,4"/>
                     <Button x:Name="BtnAbLoop" Content="A-B" Click="BtnAbLoop_Click" Margin="0,0,6,0" Padding="8,4"/>
                     <Button x:Name="BtnScreenshot" Content="Shot" Click="BtnScreenshot_Click" Margin="0,0,6,0" Padding="8,4"/>
                     <Button x:Name="BtnPinTop" Content="PiP / Top" Click="BtnPinTop_Click" Margin="0,0,6,0" Padding="8,4"/>
                     <Button x:Name="BtnSleep" Content="Sleep" Click="BtnSleep_Click" Margin="0,0,6,0" Padding="8,4"/>
+                    <Button x:Name="BtnSettings" Content="⚙ Settings" Click="BtnSettings_Click" Margin="0,0,6,0" Padding="9,4"/>
                 </StackPanel>
 
                 <TextBlock x:Name="TxtStatus"
@@ -83,7 +86,9 @@
                         <ComboBoxItem Content="1.0x" Tag="1.0" IsSelected="True"/>
                         <ComboBoxItem Content="1.25x" Tag="1.25"/>
                         <ComboBoxItem Content="1.5x" Tag="1.5"/>
+                        <ComboBoxItem Content="1.75x" Tag="1.75"/>
                         <ComboBoxItem Content="2.0x" Tag="2.0"/>
+                        <ComboBoxItem Content="2.5x" Tag="2.5"/>
                         <ComboBoxItem Content="3.0x" Tag="3.0"/>
                         <ComboBoxItem Content="4.0x" Tag="4.0"/>
                     </ComboBox>
