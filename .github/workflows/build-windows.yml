@@ -1,0 +1,39 @@
+name: Build SC Video Player (Windows Portable)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build SCVideoPlayer (.NET Framework 4.8 WPF)
+        working-directory: windows
+        run: msbuild SCVideoPlayer.csproj /t:Restore,Build /p:Configuration=Release /p:Platform=x64 /p:OutputPath=dist\
+
+      - name: Download & Bundle libmpv-2.dll
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $rel = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-20.*\.7z$" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1
+          }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          7z e mpv-dev.7z -owindows\dist libmpv-2.dll -y
+          Remove-Item mpv-dev.7z -Force
+
+      - name: Upload Windows Portable Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: SC-Video-Player-Windows-x64
+          path: windows/dist/
