@@ -15,7 +15,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import `is`.xyz.mpv.MPVLib
+import dev.jdtech.mpv.MPVLib
 
 enum class DecoderMode(val label: String) {
     HW_MEDIA3("HW"),
