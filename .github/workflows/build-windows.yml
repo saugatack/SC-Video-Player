@@ -23,13 +23,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $rel = Invoke-RestMethod "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-20.*\.7z$" } | Select-Object -First 1
-          if (-not $asset) {
-            $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1
-          }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile mpv-dev.7z
+          $url = "https://sourceforge.net/projects/mpv-player-windows/files/libmpv/mpv-dev-x86_64-20240922-git-71f2220.7z/download"
+          curl.exe -L -A "Mozilla/5.0" -o mpv-dev.7z "$url"
           7z e mpv-dev.7z -owindows\dist libmpv-2.dll -y
+          if (-not (Test-Path "windows\dist\libmpv-2.dll")) {
+            throw "Failed to extract libmpv-2.dll"
+          }
           Remove-Item mpv-dev.7z -Force
 
       - name: Build Windows Installer (SCVideoPlayer-Setup.exe)
