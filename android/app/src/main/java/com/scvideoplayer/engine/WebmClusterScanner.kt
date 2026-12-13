@@ -61,19 +61,13 @@ object WebmClusterScanner {
 
         ch.position(0L)
         val firstId = readElementId(ch)
-        if (firstId != ID_EBML) {
-            return WebmProbeResult(false, true, -1L, -1L, emptyList())
-        }
+        if (firstId != ID_EBML) return WebmProbeResult(false, true, -1L, -1L, emptyList())
         val ebmlSize = readVintSize(ch)
-        if (ebmlSize < 0 || ch.position() + ebmlSize >= fileLen) {
-            return WebmProbeResult(true, false, -1L, -1L, emptyList())
-        }
+        if (ebmlSize < 0 || ch.position() + ebmlSize >= fileLen) return WebmProbeResult(true, false, -1L, -1L, emptyList())
         ch.position(ch.position() + ebmlSize)
 
         val segId = readElementId(ch)
-        if (segId != ID_SEGMENT) {
-            return WebmProbeResult(true, false, -1L, -1L, emptyList())
-        }
+        if (segId != ID_SEGMENT) return WebmProbeResult(true, false, -1L, -1L, emptyList())
         readVintSize(ch)
 
         var clusterSteps = 0
@@ -86,9 +80,7 @@ object WebmClusterScanner {
             when (id) {
                 ID_CUES -> {
                     hasCues = true
-                    if (size > 0 && ch.position() + size <= fileLen) {
-                        ch.position(ch.position() + size)
-                    } else break
+                    if (size > 0 && ch.position() + size <= fileLen) ch.position(ch.position() + size) else break
                 }
                 ID_INFO -> {
                     if (size <= 0) break
@@ -101,9 +93,7 @@ object WebmClusterScanner {
                             ID_TIMECODE_SCALE -> timecodeScaleNs = readUInt(ch, subSize.toInt())
                             ID_DURATION -> {
                                 val raw = readFloat(ch, subSize.toInt())
-                                if (raw > 0.0) {
-                                    headerDurationMs = ((raw * timecodeScaleNs) / 1_000_000.0).toLong()
-                                }
+                                if (raw > 0.0) headerDurationMs = ((raw * timecodeScaleNs) / 1_000_000.0).toLong()
                             }
                             else -> ch.position(ch.position() + subSize)
                         }
@@ -136,20 +126,12 @@ object WebmClusterScanner {
                 }
             }
         }
-
-        return WebmProbeResult(
-            isMatroskaOrWebm = true,
-            hasCues = hasCues,
-            headerDurationMs = headerDurationMs,
-            scannedDurationMs = maxClusterMs,
-            clusterOffsets = clusters
-        )
+        return WebmProbeResult(true, hasCues, headerDurationMs, maxClusterMs, clusters)
     }
 
     private fun readByte(ch: FileChannel): Int {
         val buf = ByteBuffer.allocate(1)
-        val n = ch.read(buf)
-        return if (n <= 0) -1 else (buf.get(0).toInt() and 0xFF)
+        return if (ch.read(buf) <= 0) -1 else (buf.get(0).toInt() and 0xFF)
     }
 
     private fun readElementId(ch: FileChannel): Long {
@@ -157,10 +139,7 @@ object WebmClusterScanner {
         if (first <= 0) return -1L
         var mask = 0x80
         var len = 1
-        while (len <= 4 && (first and mask) == 0) {
-            mask = mask shr 1
-            len++
-        }
+        while (len <= 4 && (first and mask) == 0) { mask = mask shr 1; len++ }
         var value = first.toLong()
         for (i in 1 until len) {
             val b = readByte(ch)
@@ -175,10 +154,7 @@ object WebmClusterScanner {
         if (first <= 0) return -1L
         var mask = 0x80
         var len = 1
-        while (len <= 8 && (first and mask) == 0) {
-            mask = mask shr 1
-            len++
-        }
+        while (len <= 8 && (first and mask) == 0) { mask = mask shr 1; len++ }
         var value = (first and (mask - 1)).toLong()
         var allOnes = (value == (mask - 1).toLong())
         for (i in 1 until len) {

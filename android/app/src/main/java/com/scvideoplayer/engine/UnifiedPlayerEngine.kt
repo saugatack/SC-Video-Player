@@ -1,6 +1,7 @@
 package com.scvideoplayer.engine
 
 import android.content.Context
+import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -58,6 +59,7 @@ class UnifiedPlayerEngine(
 
     private var exoPlayer: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var equalizer: Equalizer? = null
     private var mpvInitialized = false
     private var mpvOpenPfd: ParcelFileDescriptor? = null
 
@@ -71,6 +73,10 @@ class UnifiedPlayerEngine(
     var currentSpeed: Float = 1.0f
         private set
     var currentVolumePercent: Int = 100
+        private set
+    var isMuted: Boolean = false
+        private set
+    var currentEqPreset: Int = 0
         private set
     var currentSubDelayMs: Long = 0L
         private set
@@ -94,7 +100,8 @@ class UnifiedPlayerEngine(
         resolvedPath: String?,
         preferredMode: DecoderMode,
         resumeMs: Long = 0L,
-        initialSpeed: Float = 1.0f
+        initialSpeed: Float = 1.0f,
+        showSubtitlesByDefault: Boolean = true
     ) {
         currentUri = uri
         currentPath = resolvedPath
@@ -108,7 +115,7 @@ class UnifiedPlayerEngine(
         if (activeMode == DecoderMode.HW_MEDIA3) {
             mpvSurface.visibility = View.GONE
             media3View.visibility = View.VISIBLE
-            startMedia3(uri, resumeMs, currentSpeed)
+            startMedia3(uri, resumeMs, currentSpeed, showSubtitlesByDefault)
         } else {
             media3View.visibility = View.GONE
             mpvSurface.visibility = View.VISIBLE
@@ -117,7 +124,8 @@ class UnifiedPlayerEngine(
                 resolvedPath = resolvedPath,
                 hwdec = (activeMode == DecoderMode.HW_PLUS_MPV),
                 resumeMs = resumeMs,
-                initialSpeed = currentSpeed
+                initialSpeed = currentSpeed,
+                showSubtitlesByDefault = showSubtitlesByDefault
             )
         }
     }
@@ -125,13 +133,20 @@ class UnifiedPlayerEngine(
     fun switchDecoderLive(newMode: DecoderMode) {
         val pos = getCurrentPositionMs()
         val uri = currentUri ?: return
-        load(uri, currentPath, newMode, pos, currentSpeed)
+        load(uri, currentPath, newMode, pos, currentSpeed, true)
         setVolumeBoost(currentVolumePercent)
+        setMuted(isMuted)
+        applyEqPreset(currentEqPreset)
     }
 
-    private fun startMedia3(uri: Uri, resumeMs: Long, initialSpeed: Float) {
+    private fun startMedia3(uri: Uri, resumeMs: Long, initialSpeed: Float, showSub: Boolean) {
         val player = ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
+            if (!showSub) {
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
             prepare()
             if (resumeMs > 2_000L) seekTo(resumeMs)
             playbackParameters = PlaybackParameters(initialSpeed)
@@ -143,14 +158,15 @@ class UnifiedPlayerEngine(
                             loudnessEnhancer?.release()
                             loudnessEnhancer = LoudnessEnhancer(audioSessionId)
                             applyMedia3Boost(currentVolumePercent)
+                            equalizer?.release()
+                            equalizer = Equalizer(0, audioSessionId)
+                            applyEqPreset(currentEqPreset)
                         }
                     }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_ENDED) {
-                        onPlaybackEnded()
-                    }
+                    if (playbackState == Player.STATE_ENDED) onPlaybackEnded()
                 }
             })
         }
@@ -163,7 +179,8 @@ class UnifiedPlayerEngine(
         resolvedPath: String?,
         hwdec: Boolean,
         resumeMs: Long,
-        initialSpeed: Float
+        initialSpeed: Float,
+        showSub: Boolean
     ) {
         MPVLib.create(context.applicationContext)
         MPVLib.setOptionString("vo", "gpu")
@@ -177,13 +194,13 @@ class UnifiedPlayerEngine(
         MPVLib.setOptionString("demuxer-mkv-probe-start-time", "no")
         MPVLib.setOptionString("volume-max", "200")
         MPVLib.setOptionString("keep-open", "yes")
-        MPVLib.setOptionString("sub-auto", "fuzzy")
+        MPVLib.setOptionString("sub-auto", if (showSub) "fuzzy" else "no")
+        MPVLib.setOptionString("sub-visibility", if (showSub) "yes" else "no")
         MPVLib.setOptionString("sub-scale", String.format(Locale.US, "%.2f", currentSubScale))
         MPVLib.setOptionString("sub-pos", currentSubPos.toString())
         MPVLib.setOptionString("sub-color", currentSubColor)
         MPVLib.setOptionString("sub-back-color", currentSubBackColor)
         MPVLib.setOptionString("speed", String.format(Locale.US, "%.2f", initialSpeed))
-        // Native start= option ensures rock-solid next-day resume even on broken .webm files
         if (resumeMs > 2_000L) {
             MPVLib.setOptionString("start", String.format(Locale.US, "%.3f", resumeMs / 1000.0))
         }
@@ -199,9 +216,7 @@ class UnifiedPlayerEngine(
     }
 
     private fun resolveMpvPlayableTarget(uri: Uri, resolvedPath: String?): String {
-        if (!resolvedPath.isNullOrBlank() && java.io.File(resolvedPath).canRead()) {
-            return resolvedPath
-        }
+        if (!resolvedPath.isNullOrBlank() && java.io.File(resolvedPath).canRead()) return resolvedPath
         if (uri.scheme == "content") {
             val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
             if (pfd != null) {
@@ -212,12 +227,59 @@ class UnifiedPlayerEngine(
         return uri.toString()
     }
 
+    fun setMuted(muted: Boolean) {
+        isMuted = muted
+        if (activeMode == DecoderMode.HW_MEDIA3) {
+            exoPlayer?.volume = if (muted) 0f else (currentVolumePercent.coerceAtMost(100)) / 100f
+        } else if (mpvInitialized) {
+            MPVLib.setPropertyBoolean("mute", muted)
+        }
+    }
+
+    fun toggleMute(): Boolean {
+        setMuted(!isMuted)
+        return isMuted
+    }
+
+    /** 0=Flat, 1=Bass Boost, 2=Vocal Clarity, 3=Treble, 4=Cinema */
+    fun applyEqPreset(presetIndex: Int) {
+        currentEqPreset = presetIndex.coerceIn(0, 4)
+        if (activeMode == DecoderMode.HW_MEDIA3) {
+            runCatching {
+                val eq = equalizer ?: return
+                eq.enabled = currentEqPreset != 0
+                val bands = eq.numberOfBands.toInt()
+                if (bands <= 0) return
+                val maxLvl = eq.bandLevelRange[1].toInt()
+                val minLvl = eq.bandLevelRange[0].toInt()
+                for (b in 0 until bands) {
+                    val level = when (currentEqPreset) {
+                        1 -> if (b <= 1) (maxLvl * 0.7).toInt() else 0
+                        2 -> if (b in 1..(bands - 2)) (maxLvl * 0.55).toInt() else (minLvl * 0.2).toInt()
+                        3 -> if (b >= bands - 2) (maxLvl * 0.65).toInt() else 0
+                        4 -> if (b == 0 || b == bands - 1) (maxLvl * 0.5).toInt() else (maxLvl * 0.2).toInt()
+                        else -> 0
+                    }
+                    eq.setBandLevel(b.toShort(), level.coerceIn(minLvl, maxLvl).toShort())
+                }
+            }
+        } else if (mpvInitialized) {
+            val af = when (currentEqPreset) {
+                1 -> "equalizer=f=80:width_type=o:width=2:g=7"
+                2 -> "equalizer=f=1800:width_type=o:width=2:g=6"
+                3 -> "equalizer=f=8000:width_type=o:width=2:g=6"
+                4 -> "equalizer=f=100:width_type=o:width=2:g=5,equalizer=f=6000:width_type=o:width=2:g=4"
+                else -> ""
+            }
+            MPVLib.setPropertyString("af", af)
+        }
+    }
+
     fun seekBySeconds(deltaSec: Int) {
         if (activeMode == DecoderMode.HW_MEDIA3) {
             exoPlayer?.let { p ->
                 val dur = getDurationMs().takeIf { it > 0L } ?: Long.MAX_VALUE
-                val target = (p.currentPosition + deltaSec * 1000L).coerceIn(0L, dur)
-                p.seekTo(target)
+                p.seekTo((p.currentPosition + deltaSec * 1000L).coerceIn(0L, dur))
             }
         } else if (mpvInitialized) {
             MPVLib.command(arrayOf("seek", deltaSec.toString(), "relative+exact"))
@@ -226,11 +288,8 @@ class UnifiedPlayerEngine(
 
     fun seekToMs(ms: Long) {
         val safeMs = ms.coerceAtLeast(0L)
-        if (activeMode == DecoderMode.HW_MEDIA3) {
-            exoPlayer?.seekTo(safeMs)
-        } else if (mpvInitialized) {
-            MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.3f", safeMs / 1000.0), "absolute+exact"))
-        }
+        if (activeMode == DecoderMode.HW_MEDIA3) exoPlayer?.seekTo(safeMs)
+        else if (mpvInitialized) MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.3f", safeMs / 1000.0), "absolute+exact"))
     }
 
     fun isPlaying(): Boolean = when {
@@ -255,19 +314,18 @@ class UnifiedPlayerEngine(
 
     fun setPlaybackSpeed(speed: Float) {
         currentSpeed = speed.coerceIn(0.25f, 4.0f)
-        if (activeMode == DecoderMode.HW_MEDIA3) {
-            exoPlayer?.playbackParameters = PlaybackParameters(currentSpeed)
-        } else if (mpvInitialized) {
-            MPVLib.setPropertyDouble("speed", currentSpeed.toDouble())
-        }
+        if (activeMode == DecoderMode.HW_MEDIA3) exoPlayer?.playbackParameters = PlaybackParameters(currentSpeed)
+        else if (mpvInitialized) MPVLib.setPropertyDouble("speed", currentSpeed.toDouble())
     }
 
     fun setVolumeBoost(volumePercent: Int) {
         currentVolumePercent = volumePercent.coerceIn(0, 200)
+        if (isMuted && currentVolumePercent > 0) isMuted = false
         if (activeMode == DecoderMode.HW_MEDIA3) {
             exoPlayer?.volume = (currentVolumePercent.coerceAtMost(100)) / 100f
             applyMedia3Boost(currentVolumePercent)
         } else if (mpvInitialized) {
+            MPVLib.setPropertyBoolean("mute", false)
             MPVLib.setPropertyDouble("volume", currentVolumePercent.toDouble())
         }
     }
@@ -346,15 +404,7 @@ class UnifiedPlayerEngine(
                         val fmt = group.getTrackFormat(tIdx)
                         val lang = fmt.language ?: "und"
                         val lbl = fmt.label ?: "$type #${result.size + 1} ($lang)"
-                        result.add(
-                            TrackInfoItem(
-                                id = result.size + 1,
-                                label = lbl,
-                                isSelected = group.isTrackSelected(tIdx),
-                                media3GroupIndex = gIdx,
-                                media3TrackIndex = tIdx
-                            )
-                        )
+                        result.add(TrackInfoItem(result.size + 1, lbl, group.isTrackSelected(tIdx), gIdx, tIdx))
                     }
                 }
             }
@@ -386,17 +436,15 @@ class UnifiedPlayerEngine(
                 builder.setTrackTypeDisabled(targetType, false)
                 val group = player.currentTracks.groups.getOrNull(item.media3GroupIndex)
                 if (group != null) {
-                    builder.setOverrideForType(
-                        TrackSelectionOverride(group.mediaTrackGroup, item.media3TrackIndex)
-                    )
+                    builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, item.media3TrackIndex))
                 }
             }
             player.trackSelectionParameters = builder.build()
         } else if (mpvInitialized) {
             val prop = if (type == "audio") "aid" else "sid"
-            if (item == null) {
-                MPVLib.setPropertyString(prop, "no")
-            } else {
+            if (item == null) MPVLib.setPropertyString(prop, "no")
+            else {
+                if (type == "sub") MPVLib.setPropertyString("sub-visibility", "yes")
                 MPVLib.setPropertyInt(prop, item.id)
             }
         }
@@ -411,9 +459,7 @@ class UnifiedPlayerEngine(
     }
 
     fun addExternalSubtitle(subUri: Uri) {
-        if (activeMode == DecoderMode.HW_MEDIA3) {
-            switchDecoderLive(DecoderMode.HW_PLUS_MPV)
-        }
+        if (activeMode == DecoderMode.HW_MEDIA3) switchDecoderLive(DecoderMode.HW_PLUS_MPV)
         if (mpvInitialized) {
             val ext = subUri.lastPathSegment?.substringAfterLast('.', "srt")?.lowercase() ?: "srt"
             val safeExt = if (ext in setOf("srt", "ass", "ssa", "vtt", "sub")) ext else "srt"
@@ -422,6 +468,7 @@ class UnifiedPlayerEngine(
                 context.contentResolver.openInputStream(subUri)?.use { input ->
                     cachedFile.outputStream().use { output -> input.copyTo(output) }
                 }
+                MPVLib.setPropertyString("sub-visibility", "yes")
                 MPVLib.command(arrayOf("sub-add", cachedFile.absolutePath, "select"))
             }
         }
@@ -429,9 +476,7 @@ class UnifiedPlayerEngine(
 
     fun adjustSubtitleDelayMs(deltaMs: Long): Long {
         currentSubDelayMs += deltaMs
-        if (mpvInitialized) {
-            MPVLib.setPropertyDouble("sub-delay", currentSubDelayMs / 1000.0)
-        }
+        if (mpvInitialized) MPVLib.setPropertyDouble("sub-delay", currentSubDelayMs / 1000.0)
         return currentSubDelayMs
     }
 
@@ -450,9 +495,7 @@ class UnifiedPlayerEngine(
 
     fun tickChecks() {
         if (loopPointA >= 0L && loopPointB > loopPointA) {
-            if (getCurrentPositionMs() >= loopPointB) {
-                seekToMs(loopPointA)
-            }
+            if (getCurrentPositionMs() >= loopPointB) seekToMs(loopPointA)
         }
         if (activeMode != DecoderMode.HW_MEDIA3 && mpvInitialized) {
             val eofReached = MPVLib.getPropertyBoolean("eof-reached") ?: false
@@ -491,6 +534,8 @@ class UnifiedPlayerEngine(
     fun releaseEngines() {
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
+        runCatching { equalizer?.release() }
+        equalizer = null
         exoPlayer?.release()
         exoPlayer = null
         if (mpvInitialized) {

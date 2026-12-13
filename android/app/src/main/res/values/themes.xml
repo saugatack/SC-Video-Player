@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.SCVideoPlayer" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.SCPlayer" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/sc_accent</item>
-        <item name="colorSecondary">@color/sc_accent_violet</item>
+        <item name="colorSecondary">@color/sc_accent</item>
         <item name="android:windowBackground">@color/sc_bg</item>
         <item name="android:statusBarColor">@color/sc_bg</item>
         <item name="android:navigationBarColor">@color/sc_bg</item>

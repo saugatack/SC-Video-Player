@@ -29,6 +29,7 @@ class MxGestureOverlayView @JvmOverloads constructor(
 
     var listener: Listener? = null
     var isScreenLocked: Boolean = false
+    var gesturesEnabled: Boolean = true
 
     private enum class DragMode { NONE, BRIGHTNESS, VOLUME, SEEK }
     private var dragMode = DragMode.NONE
@@ -43,7 +44,7 @@ class MxGestureOverlayView @JvmOverloads constructor(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                if (!isScreenLocked) {
+                if (!isScreenLocked && gesturesEnabled) {
                     cancelLongPressIfActive()
                     listener?.onPinchZoom(detector.scaleFactor)
                 }
@@ -96,13 +97,17 @@ class MxGestureOverlayView @JvmOverloads constructor(
             return true
         }
 
-        if (event.pointerCount > 1) {
-            cancelLongPressIfActive()
-        }
-
+        if (event.pointerCount > 1) cancelLongPressIfActive()
         scaleDetector.onTouchEvent(event)
         if (scaleDetector.isInProgress) return true
         gestureDetector.onTouchEvent(event)
+
+        if (!gesturesEnabled) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                cancelLongPressIfActive()
+            }
+            return true
+        }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -118,13 +123,9 @@ class MxGestureOverlayView @JvmOverloads constructor(
                 val dy = event.y - downY
 
                 if (dragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                    dragMode = if (abs(dx) > abs(dy)) {
-                        DragMode.SEEK
-                    } else if (downX < width / 2f) {
-                        DragMode.BRIGHTNESS
-                    } else {
-                        DragMode.VOLUME
-                    }
+                    dragMode = if (abs(dx) > abs(dy)) DragMode.SEEK
+                    else if (downX < width / 2f) DragMode.BRIGHTNESS
+                    else DragMode.VOLUME
                 }
 
                 when (dragMode) {

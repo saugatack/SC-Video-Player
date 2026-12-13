@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SCVideoPlayer"
+rootProject.name = "SCPlayer"
 include(":app")
