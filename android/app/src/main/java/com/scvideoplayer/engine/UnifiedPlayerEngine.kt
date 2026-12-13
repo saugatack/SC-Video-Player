@@ -125,7 +125,7 @@ class UnifiedPlayerEngine(
                 hwdec = (activeMode == DecoderMode.HW_PLUS_MPV),
                 resumeMs = resumeMs,
                 initialSpeed = currentSpeed,
-                showSubtitlesByDefault = showSubtitlesByDefault
+                showSub = showSubtitlesByDefault
             )
         }
     }
